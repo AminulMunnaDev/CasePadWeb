@@ -1,0 +1,211 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  LAWYER
+  ADMIN
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum CourtType {
+  MAGISTRATE
+  SESSIONS
+  CIVIL
+  TRIBUNAL
+  HIGH_COURT
+  APPELLATE
+  OTHER
+}
+
+enum CaseStatus {
+  ACTIVE
+  DISPOSED
+  ARCHIVED
+}
+
+enum FeeType {
+  AGREED
+  RECEIVED
+  EXPENSE
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  phone        String    @unique
+  passwordHash String
+  role         Role      @default(LAWYER)
+  isBlocked    Boolean   @default(false)
+  trialEndsAt  DateTime
+  paidUntil    DateTime?
+  syncSeq      Int       @default(0)
+  storageUsed  Int       @default(0)
+  createdAt    DateTime  @default(now())
+
+  devices   Device[]
+  payments  Payment[]
+  clients   Client[]
+  cases     Case[]
+  hearings  Hearing[]
+  fees      FeeEntry[]
+  documents Document[]
+}
+
+model Device {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @db.Uuid
+  installId   String
+  refreshHash String?
+  lastSeenAt  DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@unique([userId, installId])
+}
+
+model Client {
+  id             String    @id @db.Uuid
+  userId         String    @db.Uuid
+  name           String
+  phone          String?
+  address        String?
+  note           String?
+  serverVersion  Int
+  lastMutationId String    @db.Uuid
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+  user           User      @relation(fields: [userId], references: [id])
+  cases          Case[]
+
+  @@index([userId, serverVersion])
+}
+
+model Case {
+  id             String     @id @db.Uuid
+  userId         String     @db.Uuid
+  clientId       String     @db.Uuid
+  caseNumber     String
+  caseYear       Int?
+  caseType       String
+  courtType      CourtType
+  courtName      String
+  section        String?
+  thana          String?
+  clientSide     String?
+  opponent       String?
+  status         CaseStatus @default(ACTIVE)
+  note           String?
+  serverVersion  Int
+  lastMutationId String     @db.Uuid
+  updatedAt      DateTime   @updatedAt
+  deletedAt      DateTime?
+  user           User       @relation(fields: [userId], references: [id])
+  client         Client     @relation(fields: [clientId], references: [id])
+  hearings       Hearing[]
+  fees           FeeEntry[]
+  documents      Document[]
+
+  @@index([userId, serverVersion])
+}
+
+model Hearing {
+  id             String    @id @db.Uuid
+  userId         String    @db.Uuid
+  caseId         String    @db.Uuid
+  date           DateTime  @db.Date
+  purpose        String
+  outcome        String?
+  serverVersion  Int
+  lastMutationId String    @db.Uuid
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+  user           User      @relation(fields: [userId], references: [id])
+  case           Case      @relation(fields: [caseId], references: [id])
+
+  @@index([userId, serverVersion])
+}
+
+model FeeEntry {
+  id             String    @id @db.Uuid
+  userId         String    @db.Uuid
+  caseId         String    @db.Uuid
+  type           FeeType
+  amount         Int
+  date           DateTime  @db.Date
+  note           String?
+  serverVersion  Int
+  lastMutationId String    @db.Uuid
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+  user           User      @relation(fields: [userId], references: [id])
+  case           Case      @relation(fields: [caseId], references: [id])
+
+  @@index([userId, serverVersion])
+}
+
+model Document {
+  id             String    @id @db.Uuid
+  userId         String    @db.Uuid
+  caseId         String    @db.Uuid
+  title          String
+  mimeType       String
+  sizeBytes      Int
+  objectKey      String    @unique
+  serverVersion  Int
+  lastMutationId String    @db.Uuid
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+  user           User      @relation(fields: [userId], references: [id])
+  case           Case      @relation(fields: [caseId], references: [id])
+
+  @@index([userId, serverVersion])
+}
+
+model Payment {
+  id          String        @id @default(uuid()) @db.Uuid
+  userId      String        @db.Uuid
+  planId      String        @db.Uuid
+  months      Int
+  amount      Int
+  senderPhone String
+  trxId       String        @unique
+  status      PaymentStatus @default(PENDING)
+  reviewNote  String?
+  reviewedAt  DateTime?
+  createdAt   DateTime      @default(now())
+  user        User          @relation(fields: [userId], references: [id])
+  plan        Plan          @relation(fields: [planId], references: [id])
+}
+
+model Plan {
+  id       String    @id @default(uuid()) @db.Uuid
+  months   Int
+  price    Int
+  isActive Boolean   @default(true)
+  payments Payment[]
+}
+
+model AppSetting {
+  key   String @id
+  value String
+}
+
+model AppRelease {
+  versionCode      Int      @id
+  versionName      String
+  minSupportedCode Int
+  apkUrl           String
+  sha256           String
+  notes            String?
+  createdAt        DateTime @default(now())
+}

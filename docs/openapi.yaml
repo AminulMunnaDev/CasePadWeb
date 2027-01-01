@@ -1,0 +1,568 @@
+openapi: 3.1.0
+info:
+  title: CasePad API
+  version: 1.0.0
+  description: >
+    REST API and offline-first sync contract for the CasePad Lawyer Case Diary Android app.
+    All endpoints live under /api/v1. Error responses always follow { "error": { "code", "message" } }.
+servers:
+  - url: http://10.0.2.2:4000/api/v1
+    description: Local backend from Android Emulator
+  - url: http://localhost:4000/api/v1
+    description: Local backend from host machine
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+
+    Role:
+      type: string
+      enum: [LAWYER, ADMIN]
+
+    PaymentStatus:
+      type: string
+      enum: [PENDING, APPROVED, REJECTED]
+
+    CourtType:
+      type: string
+      enum: [MAGISTRATE, SESSIONS, CIVIL, TRIBUNAL, HIGH_COURT, APPELLATE, OTHER]
+
+    CaseStatus:
+      type: string
+      enum: [ACTIVE, DISPOSED, ARCHIVED]
+
+    FeeType:
+      type: string
+      enum: [AGREED, RECEIVED, EXPENSE]
+
+    UserProfile:
+      type: object
+      required:
+        - id
+        - name
+        - phone
+        - role
+        - trialEndsAt
+        - paidUntil
+        - activeUntil
+        - isActive
+        - storageUsed
+        - storageLimit
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        phone: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        trialEndsAt: { type: string, format: date-time }
+        paidUntil: { type: ['string', 'null'], format: date-time }
+        activeUntil: { type: string, format: date-time }
+        isActive: { type: boolean }
+        storageUsed: { type: integer }
+        storageLimit: { type: integer, example: 524288000 }
+
+    AuthResponse:
+      type: object
+      required: [accessToken, refreshToken, licenseToken, user]
+      properties:
+        accessToken: { type: string, description: '15-minute HS256 JWT' }
+        refreshToken: { type: string, description: 'Opaque rotating refresh token' }
+        licenseToken:
+          type: ['string', 'null']
+          description: 'Ed25519 (EdDSA) signed JWT valid until min(now + 7d, activeUntil); null if expired'
+        user: { $ref: '#/components/schemas/UserProfile' }
+
+    Plan:
+      type: object
+      required: [id, months, price, isActive]
+      properties:
+        id: { type: string, format: uuid }
+        months: { type: integer }
+        price: { type: integer, description: 'Price in BDT' }
+        isActive: { type: boolean }
+
+    Payment:
+      type: object
+      required: [id, userId, planId, months, amount, senderPhone, trxId, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        planId: { type: string, format: uuid }
+        months: { type: integer }
+        amount: { type: integer }
+        senderPhone: { type: string }
+        trxId: { type: string, description: 'Normalized uppercase trimmed bKash TrxID' }
+        status: { $ref: '#/components/schemas/PaymentStatus' }
+        reviewNote: { type: ['string', 'null'] }
+        reviewedAt: { type: ['string', 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        plan: { $ref: '#/components/schemas/Plan' }
+
+    ClientData:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        phone: { type: ['string', 'null'] }
+        address: { type: ['string', 'null'] }
+        note: { type: ['string', 'null'] }
+
+    CaseData:
+      type: object
+      required: [clientId, caseNumber, caseType, courtType, courtName]
+      properties:
+        clientId: { type: string, format: uuid }
+        caseNumber: { type: string }
+        caseYear: { type: ['integer', 'null'] }
+        caseType: { type: string }
+        courtType: { $ref: '#/components/schemas/CourtType' }
+        courtName: { type: string }
+        section: { type: ['string', 'null'] }
+        thana: { type: ['string', 'null'] }
+        clientSide: { type: ['string', 'null'] }
+        opponent: { type: ['string', 'null'] }
+        status: { $ref: '#/components/schemas/CaseStatus', default: ACTIVE }
+        note: { type: ['string', 'null'] }
+
+    HearingData:
+      type: object
+      required: [caseId, date, purpose]
+      properties:
+        caseId: { type: string, format: uuid }
+        date: { type: string, format: date, example: '2027-02-15' }
+        purpose: { type: string }
+        outcome: { type: ['string', 'null'] }
+
+    FeeData:
+      type: object
+      required: [caseId, type, amount, date]
+      properties:
+        caseId: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/FeeType' }
+        amount: { type: integer, minimum: 0 }
+        date: { type: string, format: date, example: '2027-01-10' }
+        note: { type: ['string', 'null'] }
+
+    DocumentPushData:
+      type: object
+      required: [caseId, title, mimeType, sizeBytes]
+      properties:
+        caseId: { type: string, format: uuid }
+        title: { type: string }
+        mimeType:
+          type: string
+          enum: [image/jpeg, image/png, image/webp, application/pdf]
+        sizeBytes: { type: integer, minimum: 1, maximum: 20971520 }
+
+    DocumentPullData:
+      allOf:
+        - $ref: '#/components/schemas/DocumentPushData'
+        - type: object
+          required: [objectKey]
+          properties:
+            objectKey: { type: string, description: 'Server-generated userId/documentId' }
+
+    SyncEntity:
+      type: string
+      enum: [client, case, hearing, fee, document]
+
+    SyncPushChange:
+      type: object
+      required: [entity, id, mutationId, baseVersion, deleted]
+      properties:
+        entity: { $ref: '#/components/schemas/SyncEntity' }
+        id: { type: string, format: uuid }
+        mutationId: { type: string, format: uuid }
+        baseVersion: { type: integer, minimum: 0, description: '0 for newly created local records' }
+        deleted: { type: boolean }
+        data:
+          type: object
+          description: 'Entity payload matching ClientData, CaseData, HearingData, FeeData, or DocumentPushData (may be omitted when deleted=true)'
+
+    SyncPullItem:
+      type: object
+      required: [entity, id, serverVersion, deleted, updatedAt, data]
+      properties:
+        entity: { $ref: '#/components/schemas/SyncEntity' }
+        id: { type: string, format: uuid }
+        serverVersion: { type: integer }
+        deleted: { type: boolean }
+        updatedAt: { type: string, format: date-time }
+        data: { type: object }
+
+    AppRelease:
+      type: object
+      required: [versionCode, versionName, minSupportedCode, apkUrl, sha256, createdAt]
+      properties:
+        versionCode: { type: integer }
+        versionName: { type: string }
+        minSupportedCode: { type: integer }
+        apkUrl: { type: string, format: uri }
+        sha256: { type: string, minLength: 64, maxLength: 64 }
+        notes: { type: ['string', 'null'] }
+        createdAt: { type: string, format: date-time }
+
+paths:
+  /auth/register:
+    post:
+      summary: Register a new lawyer account (30-day free trial)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, phone, password, installId]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                phone: { type: string, minLength: 6, maxLength: 20 }
+                password: { type: string, minLength: 6, maxLength: 128 }
+                installId: { type: string, minLength: 4, maxLength: 128 }
+      responses:
+        '201':
+          description: Registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '409':
+          description: Phone already registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /auth/login:
+    post:
+      summary: Sign in (max 2 devices per lawyer account)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, password, installId]
+              properties:
+                phone: { type: string }
+                password: { type: string }
+                installId: { type: string }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Account blocked or DEVICE_LIMIT_REACHED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token and obtain fresh accessToken and licenseToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: Rotated tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken, licenseToken]
+                properties:
+                  accessToken: { type: string }
+                  refreshToken: { type: string }
+                  licenseToken: { type: ['string', 'null'] }
+        '401':
+          description: Invalid or revoked refresh token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /auth/logout:
+    post:
+      summary: Revoke current device refresh session
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+
+  /me:
+    get:
+      summary: Get current user profile, subscription expiry, storage usage, and fresh licenseToken
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Profile and offline license token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, licenseToken]
+                properties:
+                  user: { $ref: '#/components/schemas/UserProfile' }
+                  licenseToken: { type: ['string', 'null'] }
+
+  /plans:
+    get:
+      summary: Get active subscription plans and receiving bKash number
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Plans and bKash number
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bkashNumber, plans]
+                properties:
+                  bkashNumber: { type: string }
+                  plans:
+                    type: array
+                    items: { $ref: '#/components/schemas/Plan' }
+
+  /payments:
+    get:
+      summary: List current user's payment history
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: User payments
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [payments]
+                properties:
+                  payments:
+                    type: array
+                    items: { $ref: '#/components/schemas/Payment' }
+    post:
+      summary: Submit a manual bKash payment for admin verification
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planId, trxId, senderPhone]
+              properties:
+                planId: { type: string, format: uuid }
+                trxId: { type: string, minLength: 4, maxLength: 64 }
+                senderPhone: { type: string, minLength: 6, maxLength: 20 }
+      responses:
+        '201':
+          description: Payment created in PENDING state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [payment]
+                properties:
+                  payment: { $ref: '#/components/schemas/Payment' }
+        '409':
+          description: DUPLICATE_TRX_ID
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /sync/push:
+    post:
+      summary: Push up to 100 local changes (requires active trial or paid subscription)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [changes]
+              properties:
+                changes:
+                  type: array
+                  maxItems: 100
+                  items: { $ref: '#/components/schemas/SyncPushChange' }
+      responses:
+        '200':
+          description: Push results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applied, conflicts, rejected]
+                properties:
+                  applied:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, serverVersion]
+                      properties:
+                        id: { type: string, format: uuid }
+                        serverVersion: { type: integer }
+                  conflicts:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, server]
+                      properties:
+                        id: { type: string, format: uuid }
+                        server: { $ref: '#/components/schemas/SyncPullItem' }
+                  rejected:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, code]
+                      properties:
+                        id: { type: string, format: uuid }
+                        code:
+                          type: string
+                          enum: [FORBIDDEN_RECORD, INVALID_PARENT, INVALID_DATA, NOT_FOUND, STORAGE_QUOTA_EXCEEDED]
+        '403':
+          description: SUBSCRIPTION_EXPIRED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /sync/pull:
+    get:
+      summary: Pull changes with serverVersion > since (allowed even when subscription expired)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: since
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
+      responses:
+        '200':
+          description: Pulled changes ordered by serverVersion ascending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changes, nextCursor, hasMore]
+                properties:
+                  changes:
+                    type: array
+                    items: { $ref: '#/components/schemas/SyncPullItem' }
+                  nextCursor: { type: integer }
+                  hasMore: { type: boolean }
+
+  /documents/upload-url:
+    post:
+      summary: Get a presigned R2 PUT URL for uploading a document (requires active subscription)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [documentId, mimeType, sizeBytes]
+              properties:
+                documentId: { type: string, format: uuid }
+                mimeType:
+                  type: string
+                  enum: [image/jpeg, image/png, image/webp, application/pdf]
+                sizeBytes: { type: integer, minimum: 1, maximum: 20971520 }
+      responses:
+        '200':
+          description: Presigned upload URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uploadUrl, objectKey, expiresIn]
+                properties:
+                  uploadUrl: { type: string, format: uri }
+                  objectKey: { type: string }
+                  expiresIn: { type: integer }
+        '403':
+          description: SUBSCRIPTION_EXPIRED or STORAGE_QUOTA_EXCEEDED
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /documents/{id}/download-url:
+    get:
+      summary: Get a presigned R2 GET URL for downloading a synced document
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Presigned download URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [downloadUrl, objectKey, mimeType, title, sizeBytes, expiresIn]
+                properties:
+                  downloadUrl: { type: string, format: uri }
+                  objectKey: { type: string }
+                  mimeType: { type: string }
+                  title: { type: string }
+                  sizeBytes: { type: integer }
+                  expiresIn: { type: integer }
+        '404':
+          description: DOCUMENT_NOT_FOUND
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /app/version:
+    get:
+      summary: Get latest published Android APK release metadata
+      responses:
+        '200':
+          description: Latest release (or null if none published yet)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [release]
+                properties:
+                  release:
+                    oneOf:
+                      - $ref: '#/components/schemas/AppRelease'
+                      - type: 'null'
